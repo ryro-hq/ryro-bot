@@ -37,6 +37,7 @@ export interface Project {
   requiredChecks: string[];
   hosts: string[];
   preparationWorkflow: string;
+  preparationProtocol?: 'catalog-exact';
   qualificationWorkflow: string;
   publicationEnabled: boolean;
 }

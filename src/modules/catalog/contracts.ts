@@ -13,6 +13,7 @@ export interface BatchRecord {
 export interface ReleaseRow {
   package: string;
   version: string;
+  classification: string;
   state: Candidate['state'];
   security_fix: boolean;
 }

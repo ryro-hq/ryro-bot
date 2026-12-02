@@ -23,7 +23,9 @@ import { parsePage } from '../../../src/modules/catalog/discovery.ts';
 import { sameOrigin } from '../../../src/kernel/urls.ts';
 import {
   admitPrepared,
+  preparationInputs,
   publicationReady,
+  runtimeProfileNotes,
   unzipPrepared,
   verifyCatalogAddition,
 } from '../../../src/modules/catalog/evidence.ts';
@@ -47,6 +49,7 @@ const candidate = (version: string, securityFix = false): Candidate => ({
   package: 'nginx',
   version,
   profile: 'minimal',
+  classification: 'stable',
   state: 'discovered',
   securityFix,
 });
@@ -139,9 +142,25 @@ describe('bounded planning and recovery', () => {
     expect(result.queued.length).toBeGreaterThan(0);
     expect(result.batches[0]?.versions).toContain('2.4999.0');
   });
-  it('prioritizes security and keeps prereleases discoverable', () => {
-    const result = makePlan([candidate('9.0.0'), candidate('2.0.0-rc1', true)]);
-    expect(result.batches[0]?.versions).toContain('2.0.0-rc1');
+  it('dispatches only newer stable exact versions without removing prereleases from inventory', () => {
+    const result = makePlan([
+      candidate('9.0.0'),
+      candidate('2.0.0', true),
+      candidate('2.0.0-rc1', true),
+      { ...candidate('2.1.0', true), classification: 'development' },
+      candidate('0.9.9'),
+    ]);
+    expect(result.batches.map((batch) => batch.versions)).toEqual([
+      ['2.0.0'],
+      ['9.0.0'],
+    ]);
+    expect(preparationInputs(project, result.batches[0]!)).toEqual({
+      expected_sha: base,
+      policy_revision: revision,
+      batch_id: result.batches[0]!.id,
+      package: 'nginx',
+      version: '2.0.0',
+    });
     expect(result.publicationReady).toBe(false);
   });
   it('excludes held and admitted versions, deduplicates and bounds bytes', () => {
@@ -368,6 +387,11 @@ describe('evidence admission', () => {
   });
   it('binds preparation to the successful pinned run and exact base', () => {
     const b = batch();
+    const reusableProject = {
+      ...project,
+      preparationWorkflow: 'ryro-prepare.yml',
+    };
+    delete reusableProject.preparationProtocol;
     const doc: Prepared = {
       schema: 1,
       batchId: b.id,
@@ -390,7 +414,7 @@ describe('evidence admission', () => {
       event: 'workflow_dispatch',
       status: 'completed',
       conclusion: 'success',
-      path: '.github/workflows/' + project.preparationWorkflow,
+      path: '.github/workflows/' + reusableProject.preparationWorkflow,
       workflow_id: 3,
       repository: { id: 1 },
       head_repository: { id: 1 },
@@ -402,17 +426,100 @@ describe('evidence admission', () => {
         },
       ],
     };
-    expect(admitPrepared(doc, b, run, 1, project)).toBe(doc);
+    expect(admitPrepared(doc, b, run, 1, reusableProject)).toBe(doc);
     expect(() =>
-      admitPrepared({ ...doc, baseSha: revision }, b, run, 1, project),
+      admitPrepared({ ...doc, baseSha: revision }, b, run, 1, reusableProject),
     ).toThrow();
     expect(() =>
-      admitPrepared(doc, b, { ...run, referenced_workflows: [] }, 1, project),
+      admitPrepared(
+        doc,
+        b,
+        { ...run, referenced_workflows: [] },
+        1,
+        reusableProject,
+      ),
     ).toThrow();
     const changed = structuredClone(doc);
     assert.ok(changed.files[0]);
     changed.files[0].content = 'eQ==';
-    expect(() => admitPrepared(changed, b, run, 1, project)).toThrow();
+    expect(() => admitPrepared(changed, b, run, 1, reusableProject)).toThrow();
+  });
+  it('admits exact catalog evidence on the base branch and renders only validated runtime rows', () => {
+    const b = batch();
+    const evidence = JSON.stringify({
+      name: 'nginx',
+      version: '2.0.0',
+      signing_authority: { signing_key: 'A'.repeat(40) },
+      combinations: [
+        {
+          package: {
+            name: 'nginx',
+            version: '2.0.0',
+            variant: 'minimal',
+            system: 'linux-x86_64-gnu',
+            source_sha256: 'a'.repeat(64),
+            source_url: 'https://example.invalid/source',
+            signature_url: 'https://example.invalid/signature',
+          },
+        },
+      ],
+    });
+    const doc: Extract<Prepared, { schema: 2 }> = {
+      schema: 2,
+      batchId: b.id,
+      repositoryId: 1,
+      baseSha: base,
+      policyRevision: revision,
+      runId: 2,
+      runAttempt: 2,
+      files: [
+        ...['catalog.toml', 'Catalog.lock', 'Syrox.lock'].map((path) => ({
+          path,
+          beforeBlob: base,
+          content: 'eA==',
+          sha256: sha256('x'),
+        })),
+        {
+          path: 'changes/nginx-2.0.0.json',
+          beforeBlob: null,
+          content: Buffer.from(evidence).toString('base64'),
+          sha256: sha256(evidence),
+        },
+      ],
+      missingRuntimeProfiles: [
+        {
+          package: 'nginx',
+          version: '2.0.0',
+          variant: 'minimal',
+          target: 'linux-x86_64-gnu',
+        },
+      ],
+    };
+    const run: Run = {
+      id: 2,
+      run_attempt: 2,
+      head_sha: base,
+      head_branch: project.baseBranch,
+      event: 'workflow_dispatch',
+      status: 'completed',
+      conclusion: 'success',
+      path: '.github/workflows/updates.yml',
+      workflow_id: 3,
+      repository: { id: 1 },
+      head_repository: { id: 1 },
+    };
+    expect(
+      runtimeProfileNotes(admitPrepared(doc, b, run, 1, project)),
+    ).toContain('`nginx` / `2.0.0` / `minimal` / `linux-x86_64-gnu`');
+    expect(() =>
+      admitPrepared(doc, b, { ...run, head_branch: 'topic' }, 1, project),
+    ).toThrow();
+    expect(() =>
+      admitPrepared(doc, b, { ...run, run_attempt: 1 }, 1, project),
+    ).toThrow();
+    const tampered = structuredClone(doc);
+    tampered.missingRuntimeProfiles[0]!.target = '` @reviewer';
+    expect(() => admitPrepared(tampered, b, run, 1, project)).toThrow();
   });
   const oldCatalog =
     'schema=2\n[defaults]\nnginx="1.0.0"\n[[releases]]\nname="nginx"\nversion="1.0.0"\n[[releases.combinations]]\nvariant="minimal"\nsystem="linux-x86_64-gnu"\n';

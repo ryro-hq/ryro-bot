@@ -86,15 +86,22 @@ export class FakeGitHub implements GitHubAPI {
   }
   async dispatch(
     workflow: string,
-    _ref: string,
+    ref: string,
     inputs: Record<string, string>,
   ) {
     this.calls.push('DISPATCH ' + workflow);
     assert.ok(inputs.expected_sha);
+    if (this.project.preparationProtocol === 'catalog-exact') {
+      assert.equal(ref, this.project.baseBranch);
+      assert.equal(inputs.version, '2.0.0');
+      assert.equal(inputs.versions, undefined);
+      assert.equal(inputs.profile, undefined);
+    }
     const run: Run = {
       id: 42,
       run_attempt: 1,
       head_sha: inputs.expected_sha,
+      head_branch: ref,
       event: 'workflow_dispatch',
       status: 'in_progress',
       conclusion: null,
@@ -102,13 +109,17 @@ export class FakeGitHub implements GitHubAPI {
       workflow_id: 8,
       repository: { id: this.project.repositoryId! },
       head_repository: { id: this.project.repositoryId! },
-      referenced_workflows: [
-        {
-          path: 'ryro-hq/ryro-bot/.github/workflows/prepare.yml@' + revision,
-          sha: revision,
-          ref: revision,
-        },
-      ],
+      referenced_workflows:
+        this.project.preparationProtocol === 'catalog-exact'
+          ? []
+          : [
+              {
+                path:
+                  'ryro-hq/ryro-bot/.github/workflows/prepare.yml@' + revision,
+                sha: revision,
+                ref: revision,
+              },
+            ],
     };
     this.runsById.set(42, run);
     return { workflow_run_id: 42 };
@@ -121,25 +132,71 @@ export class FakeGitHub implements GitHubAPI {
       status: 'completed',
       conclusion: 'success',
     });
-    const document: Prepared = {
-      schema: 1,
+    const blob = (path: string, beforeBlob: string | null, bytes: Buffer) => ({
+      path,
+      beforeBlob,
+      sha256: sha256(bytes),
+      content: bytes.toString('base64'),
+    });
+    const context = {
       batchId: batch.id,
       repositoryId: this.project.repositoryId!,
       baseSha: base,
       policyRevision: revision,
       runId: 42,
       runAttempt: attempt,
-      defaultsBefore: { nginx: '1.0.0' },
-      files: ['catalog.toml', 'Catalog.lock', 'Syrox.lock'].map((path) => {
-        const bytes = Buffer.from(path === 'catalog.toml' ? catalog : 'lock');
-        return {
+      files: ['catalog.toml', 'Catalog.lock', 'Syrox.lock'].map((path) =>
+        blob(
           path,
-          beforeBlob: base,
-          sha256: sha256(bytes),
-          content: bytes.toString('base64'),
-        };
-      }),
+          base,
+          Buffer.from(path === 'catalog.toml' ? catalog : 'lock'),
+        ),
+      ),
     };
+    let document: Prepared;
+    if (this.project.preparationProtocol === 'catalog-exact') {
+      const version = batch.versions[0]!;
+      context.files.push(
+        blob(
+          `changes/${batch.package}-${version}.json`,
+          null,
+          Buffer.from(
+            JSON.stringify({
+              name: batch.package,
+              version,
+              signing_authority: { signing_key: 'A'.repeat(40) },
+              combinations: [
+                {
+                  package: {
+                    name: batch.package,
+                    version,
+                    variant: batch.profile,
+                    system: 'linux-x86_64-gnu',
+                    source_sha256: 'a'.repeat(64),
+                    source_url: 'https://example.invalid/source',
+                    signature_url: 'https://example.invalid/signature',
+                  },
+                },
+              ],
+            }),
+          ),
+        ),
+      );
+      document = {
+        ...context,
+        schema: 2,
+        missingRuntimeProfiles: [
+          {
+            package: batch.package,
+            version,
+            variant: batch.profile,
+            target: 'linux-x86_64-gnu',
+          },
+        ],
+      };
+    } else {
+      document = { ...context, schema: 1, defaultsBefore: { nginx: '1.0.0' } };
+    }
     this.archive = Buffer.from(
       zipSync({ 'prepared.json': Buffer.from(JSON.stringify(document)) }),
     );

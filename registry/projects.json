@@ -171,7 +171,7 @@
         }
       ],
       "limits": {
-        "versionsPerBatch": 5,
+        "versionsPerBatch": 1,
         "openPrs": 4,
         "combinations": 4096,
         "catalogBytes": 4194304,
@@ -179,9 +179,10 @@
         "estimatedBytesPerCombination": 4096,
         "actionsMatrixRows": 256
       },
-      "requiredChecks": ["qualify / success", "DCO / DCO"],
+      "requiredChecks": ["success", "DCO"],
       "hosts": ["debian", "ubuntu-24.04"],
-      "preparationWorkflow": "ryro-prepare.yml",
+      "preparationWorkflow": "updates.yml",
+      "preparationProtocol": "catalog-exact",
       "qualificationWorkflow": "catalog.yml",
       "publicationEnabled": false,
       "repositoryId": 1380346000,

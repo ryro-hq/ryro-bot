@@ -2,6 +2,7 @@ export interface Candidate {
   package: string;
   version: string;
   profile: string;
+  classification?: string;
   securityFix?: boolean;
   state: 'discovered' | 'blocked' | 'revoked' | 'quarantined';
 }
