@@ -12,6 +12,7 @@ export interface Run {
   id: number;
   run_attempt?: number;
   head_sha: string;
+  head_branch?: string;
   event: string;
   status: string;
   conclusion: string | null;
@@ -46,6 +47,7 @@ export interface GitHubAPI {
     base: string,
     changes: { path: string; sha: string }[],
     message: string,
+    botLogin?: string,
   ): Promise<{ sha: string }>;
   createBranch(branch: string, sha: string): Promise<unknown>;
   createDraft(

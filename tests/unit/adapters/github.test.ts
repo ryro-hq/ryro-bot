@@ -81,6 +81,53 @@ describe('GitHub capability and credential boundaries', () => {
       ),
     ).toBe(false);
   });
+  it('adds a DCO trailer matching the verified bot commit identity', async () => {
+    const parent = 'a'.repeat(40);
+    const login = 'draft-updater[bot]';
+    const transport = (async (
+      input: URL | string | Request,
+      init?: RequestInit,
+    ) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.includes('/access_tokens'))
+        return Response.json({ token: 'scoped', repositories: [{ id: 79 }] });
+      if (url.endsWith('/users/' + encodeURIComponent(login)))
+        return Response.json({ type: 'Bot', login, id: 42 });
+      if (url.endsWith('/git/commits/' + parent))
+        return Response.json({ tree: { sha: 'b'.repeat(40) } });
+      if (url.endsWith('/git/trees'))
+        return Response.json({ sha: 'c'.repeat(40) });
+      expect(url).toBe('https://api.github.com/repos/owner/draft/git/commits');
+      const author = {
+        name: login,
+        email: `42+${login}@users.noreply.github.com`,
+      };
+      assert.ok(typeof init?.body === 'string');
+      expect(JSON.parse(init.body)).toEqual({
+        message: `build(catalog): add nginx 2.0.0\n\nSigned-off-by: ${author.name} <${author.email}>`,
+        parents: [parent],
+        tree: 'c'.repeat(40),
+        author,
+        committer: author,
+      });
+      return Response.json({ sha: 'd'.repeat(40) });
+    }) as typeof fetch;
+    const api = new GitHub(
+      'owner/draft',
+      { repositoryId: 79, installationId: 89 },
+      '123',
+      privateKey,
+      transport,
+    );
+    expect(
+      await api.createCommit(
+        parent,
+        [],
+        'build(catalog): add nginx 2.0.0',
+        login,
+      ),
+    ).toEqual({ sha: 'd'.repeat(40) });
+  });
   it('does not expose remote response bodies in errors', async () => {
     let calls = 0;
     const transport = (async () =>

@@ -25,6 +25,8 @@ import type { Snapshot } from './planner.ts';
 import {
   admitPrepared,
   blobSha,
+  preparationInputs,
+  runtimeProfileNotes,
   unzipPrepared,
   verifyCatalogAddition,
 } from './evidence.ts';
@@ -289,14 +291,7 @@ export const reconcileProject = (
             kind: 'prepare-dispatch',
             workflow: project.preparationWorkflow,
             ref: project.baseBranch,
-            inputs: {
-              expected_sha: batch.baseSha,
-              policy_revision: batch.policyRevision,
-              batch_id: batch.id,
-              package: batch.package,
-              profile: batch.profile,
-              versions: JSON.stringify(batch.versions),
-            },
+            inputs: preparationInputs(project, batch),
           },
           api,
         );
@@ -447,12 +442,13 @@ const publishPrepared = (
         api.createCommit(
           batch.baseSha,
           entries,
-          'catalog: add ' +
+          'build(catalog): add ' +
             batch.package +
             ' ' +
             batch.versions.join(', ') +
             '\n\n' +
             marker(batch.id),
+          settings.appLogin,
         ),
       );
       yield* store.commit(batch.id, commit.sha, branch);
@@ -497,7 +493,9 @@ const publishPrepared = (
                 batch.policyRevision +
                 '`\nPreparation evidence: `' +
                 record.evidence_digest +
-                '`\n\nHuman review and qualification of this exact head are required.',
+                '`' +
+                runtimeProfileNotes(doc) +
+                '\n\nHuman review and qualification of this exact head are required.',
             ),
           ),
         ];

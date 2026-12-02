@@ -158,7 +158,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       );
       expect(batches).toHaveLength(1);
       expect(batches[0]).toMatchObject({ run_id: '42', status: 'preparing' });
-      expect(batches[0]?.intent.versions).toEqual(['2.0.0', '2.1.0-rc1']);
+      expect(batches[0]?.intent.versions).toEqual(['2.0.0']);
       expect(api.calls.filter((c) => c.startsWith('DISPATCH'))).toHaveLength(1);
       expect(api.calls).not.toContain('ARTIFACT');
       expect(await execute()).toBe(false);
@@ -191,10 +191,19 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         ),
       );
       expect(evidence).toMatchObject({
+        schema: 2,
         batchId: batch.batch_id,
         runId: 42,
         runAttempt: 2,
         repositoryId: 7,
+        missingRuntimeProfiles: [
+          {
+            package: 'nginx',
+            version: '2.0.0',
+            variant: 'minimal',
+            target: 'linux-x86_64-gnu',
+          },
+        ],
       });
       expect(api.calls.filter((c) => c === 'ARTIFACT')).toHaveLength(1);
       const states = await run(

@@ -7,21 +7,74 @@ import type { Batch } from './model.ts';
 import type { Project } from '../contracts/project.ts';
 import type { Run } from '../ci/model.ts';
 
-export interface Prepared {
-  schema: 1;
+interface PreparedContext {
   batchId: string;
   repositoryId: number;
   baseSha: string;
   policyRevision: string;
   runId: number;
   runAttempt: number;
-  defaultsBefore: unknown;
   files: {
     path: string;
     beforeBlob: string | null;
     content: string;
     sha256: string;
   }[];
+}
+interface MissingRuntimeProfile {
+  package: string;
+  version: string;
+  variant: string;
+  target: string;
+}
+export type Prepared = PreparedContext &
+  (
+    | { schema: 1; defaultsBefore: unknown }
+    | { schema: 2; missingRuntimeProfiles: MissingRuntimeProfile[] }
+  );
+
+export const catalogUpdateVersion = (version: string) =>
+  version.length <= 64 && /^(0|[1-9]\d*)(\.(0|[1-9]\d*)){1,3}$/.test(version);
+
+export function preparationInputs(
+  project: Project,
+  batch: Batch,
+): Record<string, string> {
+  const common = {
+    expected_sha: batch.baseSha,
+    policy_revision: batch.policyRevision,
+    batch_id: batch.id,
+    package: batch.package,
+  };
+  if (project.preparationProtocol !== 'catalog-exact')
+    return {
+      ...common,
+      profile: batch.profile,
+      versions: JSON.stringify(batch.versions),
+    };
+  const [version] = batch.versions;
+  requireThat(
+    batch.versions.length === 1 &&
+      version &&
+      catalogUpdateVersion(version) &&
+      /^[a-z][a-z0-9_]{0,63}$/.test(batch.package),
+    'invalid-exact-catalog-update',
+  );
+  return { ...common, version };
+}
+
+export function runtimeProfileNotes(doc: Prepared): string {
+  if (doc.schema !== 2 || !doc.missingRuntimeProfiles.length) return '';
+  return (
+    '\n\n### Runtime dependency review required before qualification\n\n' +
+    'Review and update `security/runtime-dependencies.json` for:\n\n' +
+    doc.missingRuntimeProfiles
+      .map(
+        (r) =>
+          `- \`${r.package}\` / \`${r.version}\` / \`${r.variant}\` / \`${r.target}\``,
+      )
+      .join('\n')
+  );
 }
 export const blobSha = (bytes: Buffer) =>
   createHash('sha1')
@@ -70,7 +123,7 @@ export function admitPrepared(
   project: Project,
 ) {
   requireThat(
-    doc.schema === 1 &&
+    doc.schema === (project.preparationProtocol === 'catalog-exact' ? 2 : 1) &&
       doc.batchId === batch.id &&
       doc.repositoryId === repositoryId &&
       doc.baseSha === batch.baseSha &&
@@ -91,15 +144,21 @@ export function admitPrepared(
       run.path === '.github/workflows/' + project.preparationWorkflow,
     'untrusted-preparation-run',
   );
-  requireThat(
-    run.referenced_workflows?.some(
-      (w) =>
-        w.path ===
-          'ryro-hq/ryro-bot/.github/workflows/prepare.yml@' +
-            batch.policyRevision && w.sha === batch.policyRevision,
-    ),
-    'unpinned-preparation-workflow',
-  );
+  if (doc.schema === 2)
+    requireThat(
+      run.head_branch === project.baseBranch,
+      'catalog-preparation-must-run-on-base',
+    );
+  else
+    requireThat(
+      run.referenced_workflows?.some(
+        (w) =>
+          w.path ===
+            'ryro-hq/ryro-bot/.github/workflows/prepare.yml@' +
+              batch.policyRevision && w.sha === batch.policyRevision,
+      ),
+      'unpinned-preparation-workflow',
+    );
   requireThat(
     Array.isArray(doc.files) &&
       doc.files.length >= 1 &&
@@ -114,8 +173,11 @@ export function admitPrepared(
     paths.add(file.path);
     requireThat(
       ['catalog.toml', 'Catalog.lock', 'Syrox.lock'].includes(file.path) ||
-        file.path.startsWith('recipes/packages/' + batch.package + '/') ||
-        file.path.startsWith('changes/'),
+        (doc.schema === 2
+          ? file.path === `recipes/packages/${batch.package}/releases.srx` ||
+            file.path === `changes/${batch.package}-${batch.versions[0]}.json`
+          : file.path.startsWith('recipes/packages/' + batch.package + '/') ||
+            file.path.startsWith('changes/')),
       'prepared-path-outside-package',
     );
     requireThat(
@@ -130,7 +192,8 @@ export function admitPrepared(
     const content = Buffer.from(file.content, 'base64');
     bytes += content.length;
     requireThat(
-      content.toString('base64') === file.content &&
+      (doc.schema === 1 || content.length <= 4 * 1024 * 1024) &&
+        content.toString('base64') === file.content &&
         sha256(content) === file.sha256 &&
         bytes <= 6 * 1024 * 1024,
       'prepared-file-integrity',
@@ -142,6 +205,69 @@ export function admitPrepared(
       paths.has('Syrox.lock'),
     'missing-prepared-locks',
   );
+  if (doc.schema === 2) {
+    preparationInputs(project, batch);
+    const changes = doc.files.find(
+      (file) =>
+        file.path === `changes/${batch.package}-${batch.versions[0]}.json`,
+    );
+    requireThat(changes?.beforeBlob === null, 'missing-signed-change-evidence');
+    const evidence: {
+      name?: unknown;
+      version?: unknown;
+      signing_authority?: { signing_key?: unknown };
+      combinations?: { package?: Record<string, unknown> }[];
+    } | null = JSON.parse(Buffer.from(changes.content, 'base64').toString());
+    requireThat(
+      evidence?.name === batch.package &&
+        evidence.version === batch.versions[0] &&
+        typeof evidence.signing_authority?.signing_key === 'string' &&
+        /^[A-F0-9]{40}$/.test(evidence.signing_authority.signing_key) &&
+        Array.isArray(evidence.combinations) &&
+        evidence.combinations.length > 0 &&
+        evidence.combinations.length <= project.limits.actionsMatrixRows,
+      'invalid-signed-change-evidence',
+    );
+    const evidenceTargets = new Set<string>();
+    for (const entry of evidence.combinations) {
+      const selector = entry?.package;
+      requireThat(
+        selector?.name === batch.package &&
+          selector.version === batch.versions[0] &&
+          selector.variant === batch.profile &&
+          typeof selector.system === 'string' &&
+          /^[a-z0-9_-]{1,64}$/.test(selector.system) &&
+          typeof selector.source_sha256 === 'string' &&
+          /^[a-f0-9]{64}$/.test(selector.source_sha256) &&
+          typeof selector.source_url === 'string' &&
+          selector.source_url.startsWith('https://') &&
+          typeof selector.signature_url === 'string' &&
+          selector.signature_url.startsWith('https://') &&
+          !evidenceTargets.has(selector.system),
+        'invalid-signed-source-pins',
+      );
+      evidenceTargets.add(selector.system);
+    }
+    requireThat(
+      Array.isArray(doc.missingRuntimeProfiles) &&
+        doc.missingRuntimeProfiles.length <= evidenceTargets.size,
+      'invalid-missing-runtime-profiles',
+    );
+    const targets = new Set<string>();
+    for (const row of doc.missingRuntimeProfiles) {
+      requireThat(
+        row &&
+          row.package === batch.package &&
+          row.version === batch.versions[0] &&
+          row.variant === batch.profile &&
+          typeof row.target === 'string' &&
+          evidenceTargets.has(row.target) &&
+          !targets.has(row.target),
+        'invalid-missing-runtime-profile',
+      );
+      targets.add(row.target);
+    }
+  }
   return doc;
 }
 
