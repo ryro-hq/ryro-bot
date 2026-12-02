@@ -2,6 +2,7 @@ import { canonical, component, gitSha, sha256 } from '../../kernel/values.ts';
 import { requireThat } from '../../kernel/errors.ts';
 import type { Batch, Candidate } from './model.ts';
 import type { Project } from '../contracts/project.ts';
+import { catalogUpdateVersion } from './evidence.ts';
 
 export function versionCompare(a: string, b: string): number {
   const left = a.match(/\d+|\D+/g) ?? [],
@@ -45,6 +46,13 @@ export function plan(
   const known = new Set(
     admitted.map((r) => canonical([r.package, r.version, r.profile])),
   );
+  const latest = new Map<string, string>();
+  if (project.preparationProtocol === 'catalog-exact')
+    for (const row of admitted) {
+      const previous = latest.get(row.package);
+      if (!previous || versionCompare(row.version, previous) > 0)
+        latest.set(row.package, row.version);
+    }
   let combinations = admitted.reduce((n, r) => n + r.systems.length, 0),
     catalog = sizes.catalog,
     lock = sizes.lock;
@@ -52,6 +60,16 @@ export function plan(
     [item.package, item.version, item.profile].forEach(component);
     if (known.has(canonical([item.package, item.version, item.profile])))
       continue;
+    if (project.preparationProtocol === 'catalog-exact') {
+      const current = latest.get(item.package);
+      if (
+        item.classification !== 'stable' ||
+        !catalogUpdateVersion(item.version) ||
+        !current ||
+        versionCompare(item.version, current) <= 0
+      )
+        continue;
+    }
     if (
       item.state !== 'discovered' ||
       !project.packages[item.package]?.profiles.includes(item.profile)

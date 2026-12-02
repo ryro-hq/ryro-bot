@@ -113,6 +113,18 @@ Changes to registry, workflows, permissions, rollout gates and security policy
 require explicit security review. Rules for a proposed change are loaded from
 its base commit. Editing `.ryro-bot.toml` in a PR does not change its own rules.
 
+The `srx-pkgs` catalog pilot uses `updates.yml` to prepare one newer stable
+version at a time. It dispatches on `main` with the expected SHA and checks
+the returned run and `prepared.json` against the exact batch, repository, base,
+policy and run attempt. The bot renders missing runtime profiles from validated
+selectors; it does not apply or execute the patch or copy arbitrary Markdown.
+
+Roll out after the catalog workflow reaches `main`: opt in on the catalog
+default branch with a `.ryro-bot.toml` pin to the deployed bot policy commit,
+and exercise a signed candidate in `prepare` mode first. Leave repository
+write mode disabled until the independent-review and required-check gates
+are satisfied. Draft proposals never replace human approval or qualification.
+
 For upstream patches, include DEP-3 metadata, source and patch digests, a minimal
 reproduction, tests before/after and a removal condition. Preserve attribution
 and licenses. A maintainer reviews patches before forwarding them through the

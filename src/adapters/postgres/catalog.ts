@@ -17,7 +17,7 @@ export const catalogStoreLayer = Layer.effect(
     return CatalogStore.of({
       releases: (repository) =>
         Effect.map(
-          sql<ReleaseRow>`SELECT package,version,state,security_fix FROM releases WHERE repository=${repository} ORDER BY package,version LIMIT 100001`,
+          sql<ReleaseRow>`SELECT package,version,classification,state,security_fix FROM releases WHERE repository=${repository} ORDER BY package,version LIMIT 100001`,
           (rows) => {
             requireThat(
               rows.length <= 100000,

@@ -421,7 +421,33 @@ export class GitHub {
     baseSha: string,
     changes: { path: string; sha: string }[],
     message: string,
+    botLogin?: string,
   ) {
+    let author;
+    if (botLogin) {
+      requireThat(/^[\w-]+\[bot\]$/.test(botLogin), 'invalid-bot-identity');
+      const user = await this.request<{
+        id: number;
+        login: string;
+        type: string;
+      }>(
+        'GET',
+        '/users/' + encodeURIComponent(botLogin),
+        await this.token('read'),
+      );
+      requireThat(
+        user.login === botLogin &&
+          user.type === 'Bot' &&
+          Number.isSafeInteger(user.id) &&
+          user.id > 0,
+        'unverified-bot-identity',
+      );
+      author = {
+        name: botLogin,
+        email: `${user.id}+${botLogin}@users.noreply.github.com`,
+      };
+      message += `\n\nSigned-off-by: ${author.name} <${author.email}>`;
+    }
     const base = await this.get<{ tree: { sha: string } }>(
       this.root() + '/git/commits/' + gitSha(baseSha),
     );
@@ -443,7 +469,12 @@ export class GitHub {
       'POST',
       this.root() + '/git/commits',
       await this.token('contents'),
-      { message, tree: tree.sha, parents: [baseSha] },
+      {
+        message,
+        tree: tree.sha,
+        parents: [baseSha],
+        ...(author && { author, committer: author }),
+      },
     );
   }
   async createBranch(branch: string, sha: string) {

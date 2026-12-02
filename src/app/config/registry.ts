@@ -60,6 +60,15 @@ export function validateProject(project: Project): Project {
     );
     pkg.profiles.forEach(component);
   }
+  if (project.preparationProtocol === 'catalog-exact')
+    requireThat(
+      /^[-\w.]+\.ya?ml$/.test(project.preparationWorkflow) &&
+        l.versionsPerBatch === 1 &&
+        Object.values(project.packages).every(
+          (pkg) => !pkg.discovery || pkg.profiles.length === 1,
+        ),
+      'invalid-exact-catalog-preparation-policy',
+    );
   for (const rule of [...Object.values(project.packages), ...project.shared]) {
     for (const pattern of rule.paths) {
       requireThat(
@@ -133,6 +142,7 @@ const projectSchema = Schema.Struct({
   requiredChecks: strings,
   hosts: strings,
   preparationWorkflow: Schema.String,
+  preparationProtocol: Schema.optionalKey(Schema.Literal('catalog-exact')),
   qualificationWorkflow: Schema.String,
   publicationEnabled: Schema.Boolean,
 });
