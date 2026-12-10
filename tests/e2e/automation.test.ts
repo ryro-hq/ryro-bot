@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { Effect, Redacted } from 'effect';
 import { SqlClient } from 'effect/sql';
+import { parse } from 'smol-toml';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { postgresTest } from '../support/postgres.ts';
 import { FakeGitHub } from '../support/github.ts';
@@ -205,6 +206,17 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           },
         ],
       });
+      const preparedCatalog = evidence?.files.find(
+        (f) => f.path === 'catalog.toml',
+      );
+      assert.ok(preparedCatalog);
+      expect(
+        parse(Buffer.from(preparedCatalog.content, 'base64').toString('utf8'))
+          .releases,
+      ).toEqual([
+        expect.objectContaining({ name: 'nginx', version: '1.0.0' }),
+        expect.objectContaining({ name: 'nginx', version: '2.0.0' }),
+      ]);
       expect(api.calls.filter((c) => c === 'ARTIFACT')).toHaveLength(1);
       const states = await run(
         Effect.gen(function* () {

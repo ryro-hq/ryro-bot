@@ -121,6 +121,7 @@ export function admitPrepared(
   run: Run,
   repositoryId: number,
   project: Project,
+  baseCatalog: Buffer,
 ) {
   requireThat(
     doc.schema === (project.preparationProtocol === 'catalog-exact' ? 2 : 1) &&
@@ -205,6 +206,17 @@ export function admitPrepared(
       paths.has('Syrox.lock'),
     'missing-prepared-locks',
   );
+  const catalog = doc.files.find((file) => file.path === 'catalog.toml');
+  requireThat(
+    catalog && catalog.beforeBlob === blobSha(baseCatalog),
+    'base-file-mismatch',
+  );
+  const catalogTargets = verifyCatalogAddition(
+    baseCatalog,
+    Buffer.from(catalog.content, 'base64'),
+    batch,
+    project,
+  );
   if (doc.schema === 2) {
     preparationInputs(project, batch);
     const changes = doc.files.find(
@@ -243,11 +255,16 @@ export function admitPrepared(
           selector.source_url.startsWith('https://') &&
           typeof selector.signature_url === 'string' &&
           selector.signature_url.startsWith('https://') &&
+          catalogTargets.has(selector.system) &&
           !evidenceTargets.has(selector.system),
         'invalid-signed-source-pins',
       );
       evidenceTargets.add(selector.system);
     }
+    requireThat(
+      evidenceTargets.size === catalogTargets.size,
+      'incomplete-signed-source-pins',
+    );
     requireThat(
       Array.isArray(doc.missingRuntimeProfiles) &&
         doc.missingRuntimeProfiles.length <= evidenceTargets.size,
@@ -286,7 +303,7 @@ export function verifyCatalogAddition(
     releases: {
       name: string;
       version: string;
-      combinations: { variant: string }[];
+      combinations: { variant: string; system: string }[];
     }[];
     [key: string]: unknown;
   };
@@ -308,6 +325,7 @@ export function verifyCatalogAddition(
     oldReleases.map((r) => [canonical([r.name, r.version]), canonical(r)]),
   );
   const additions = new Map<string, unknown>();
+  const addedTargets = new Set<string>();
   let combinations = 0;
   for (const row of newReleases) {
     requireThat(
@@ -324,20 +342,30 @@ export function verifyCatalogAddition(
     combinations += row.combinations.length;
     if (old.has(key))
       requireThat(old.get(key) === canonical(row), 'existing-release-changed');
-    else
+    else {
       requireThat(
         row.name === batch.package &&
           typeof row.version === 'string' &&
           batch.versions.includes(row.version) &&
+          row.combinations.length > 0 &&
           row.combinations.every(
             (c) =>
               c !== null &&
               typeof c === 'object' &&
               !Array.isArray(c) &&
-              c.variant === batch.profile,
+              c.variant === batch.profile &&
+              typeof c.system === 'string' &&
+              /^[a-z0-9_-]{1,64}$/.test(c.system),
           ),
         'unexpected-release-addition',
       );
+      const systems = new Set(row.combinations.map((c) => c.system));
+      requireThat(
+        systems.size === row.combinations.length,
+        'duplicate-release-target',
+      );
+      for (const system of systems) addedTargets.add(system);
+    }
   }
   requireThat(
     [...old.keys()].every((k) => additions.has(k)) &&
@@ -345,6 +373,7 @@ export function verifyCatalogAddition(
       combinations <= project.limits.combinations,
     'missing-or-excess-release-additions',
   );
+  return addedTargets;
 }
 
 export interface PublicationEvidence {

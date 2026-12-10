@@ -23,6 +23,7 @@ import { parsePage } from '../../../src/modules/catalog/discovery.ts';
 import { sameOrigin } from '../../../src/kernel/urls.ts';
 import {
   admitPrepared,
+  blobSha,
   preparationInputs,
   publicationReady,
   runtimeProfileNotes,
@@ -385,6 +386,22 @@ describe('evidence admission', () => {
       ),
     ).toThrow();
   });
+  const oldCatalog =
+    'schema=2\n[defaults]\nnginx="1.0.0"\n[[releases]]\nname="nginx"\nversion="1.0.0"\n[[releases.combinations]]\nvariant="minimal"\nsystem="linux-x86_64-gnu"\n';
+  const add =
+    '[[releases]]\nname="nginx"\nversion="2.0.0"\n[[releases.combinations]]\nvariant="minimal"\nsystem="linux-x86_64-gnu"\n';
+  const baseCatalog = Buffer.from(oldCatalog);
+  const preparedFiles = () =>
+    ['catalog.toml', 'Catalog.lock', 'Syrox.lock'].map((path) => {
+      const catalog = path === 'catalog.toml';
+      const bytes = Buffer.from(catalog ? oldCatalog + add : 'lock');
+      return {
+        path,
+        beforeBlob: blobSha(catalog ? baseCatalog : Buffer.from('lock')),
+        content: bytes.toString('base64'),
+        sha256: sha256(bytes),
+      };
+    });
   it('binds preparation to the successful pinned run and exact base', () => {
     const b = batch();
     const reusableProject = {
@@ -401,12 +418,7 @@ describe('evidence admission', () => {
       runId: 2,
       runAttempt: 1,
       defaultsBefore: {},
-      files: ['catalog.toml', 'Catalog.lock', 'Syrox.lock'].map((path) => ({
-        path,
-        beforeBlob: base,
-        content: 'eA==',
-        sha256: sha256('x'),
-      })),
+      files: preparedFiles(),
     };
     const run: Run = {
       id: 2,
@@ -426,9 +438,18 @@ describe('evidence admission', () => {
         },
       ],
     };
-    expect(admitPrepared(doc, b, run, 1, reusableProject)).toBe(doc);
+    expect(admitPrepared(doc, b, run, 1, reusableProject, baseCatalog)).toBe(
+      doc,
+    );
     expect(() =>
-      admitPrepared({ ...doc, baseSha: revision }, b, run, 1, reusableProject),
+      admitPrepared(
+        { ...doc, baseSha: revision },
+        b,
+        run,
+        1,
+        reusableProject,
+        baseCatalog,
+      ),
     ).toThrow();
     expect(() =>
       admitPrepared(
@@ -437,12 +458,15 @@ describe('evidence admission', () => {
         { ...run, referenced_workflows: [] },
         1,
         reusableProject,
+        baseCatalog,
       ),
     ).toThrow();
     const changed = structuredClone(doc);
     assert.ok(changed.files[0]);
     changed.files[0].content = 'eQ==';
-    expect(() => admitPrepared(changed, b, run, 1, reusableProject)).toThrow();
+    expect(() =>
+      admitPrepared(changed, b, run, 1, reusableProject, baseCatalog),
+    ).toThrow();
   });
   it('admits exact catalog evidence on the base branch and renders only validated runtime rows', () => {
     const b = batch();
@@ -473,12 +497,7 @@ describe('evidence admission', () => {
       runId: 2,
       runAttempt: 2,
       files: [
-        ...['catalog.toml', 'Catalog.lock', 'Syrox.lock'].map((path) => ({
-          path,
-          beforeBlob: base,
-          content: 'eA==',
-          sha256: sha256('x'),
-        })),
+        ...preparedFiles(),
         {
           path: 'changes/nginx-2.0.0.json',
           beforeBlob: null,
@@ -509,22 +528,73 @@ describe('evidence admission', () => {
       head_repository: { id: 1 },
     };
     expect(
-      runtimeProfileNotes(admitPrepared(doc, b, run, 1, project)),
+      runtimeProfileNotes(admitPrepared(doc, b, run, 1, project, baseCatalog)),
     ).toContain('`nginx` / `2.0.0` / `minimal` / `linux-x86_64-gnu`');
     expect(() =>
-      admitPrepared(doc, b, { ...run, head_branch: 'topic' }, 1, project),
+      admitPrepared(
+        doc,
+        b,
+        { ...run, head_branch: 'topic' },
+        1,
+        project,
+        baseCatalog,
+      ),
     ).toThrow();
     expect(() =>
-      admitPrepared(doc, b, { ...run, run_attempt: 1 }, 1, project),
+      admitPrepared(
+        doc,
+        b,
+        { ...run, run_attempt: 1 },
+        1,
+        project,
+        baseCatalog,
+      ),
     ).toThrow();
+    expect(() =>
+      admitPrepared(doc, b, run, 1, project, Buffer.from(oldCatalog + '\n')),
+    ).toThrow('base-file-mismatch');
+    const unchanged = structuredClone(doc);
+    const catalogFile = unchanged.files.find((f) => f.path === 'catalog.toml')!;
+    catalogFile.content = baseCatalog.toString('base64');
+    catalogFile.sha256 = sha256(baseCatalog);
+    expect(() =>
+      admitPrepared(unchanged, b, run, 1, project, baseCatalog),
+    ).toThrow('missing-or-excess-release-additions');
+    for (const [addition, error] of [
+      [
+        add.replace(
+          /\[\[releases\.combinations\]\][\s\S]*/,
+          'combinations=[]\n',
+        ),
+        'unexpected-release-addition',
+      ],
+      [
+        add.replace('linux-x86_64-gnu', 'linux-x86_64-musl'),
+        'invalid-signed-source-pins',
+      ],
+      [
+        add +
+          '[[releases.combinations]]\nvariant="minimal"\nsystem="linux-x86_64-musl"\n',
+        'incomplete-signed-source-pins',
+      ],
+    ] as const) {
+      const changed = structuredClone(doc);
+      const file = changed.files.find(
+        (entry) => entry.path === 'catalog.toml',
+      )!;
+      const bytes = Buffer.from(oldCatalog + addition);
+      file.content = bytes.toString('base64');
+      file.sha256 = sha256(bytes);
+      expect(() =>
+        admitPrepared(changed, b, run, 1, project, baseCatalog),
+      ).toThrow(error);
+    }
     const tampered = structuredClone(doc);
     tampered.missingRuntimeProfiles[0]!.target = '` @reviewer';
-    expect(() => admitPrepared(tampered, b, run, 1, project)).toThrow();
+    expect(() =>
+      admitPrepared(tampered, b, run, 1, project, baseCatalog),
+    ).toThrow();
   });
-  const oldCatalog =
-    'schema=2\n[defaults]\nnginx="1.0.0"\n[[releases]]\nname="nginx"\nversion="1.0.0"\n[[releases.combinations]]\nvariant="minimal"\nsystem="linux-x86_64-gnu"\n';
-  const add =
-    '[[releases]]\nname="nginx"\nversion="2.0.0"\n[[releases.combinations]]\nvariant="minimal"\nsystem="linux-x86_64-gnu"\n';
   it('allows additions and refuses changing defaults or an existing release', () => {
     expect(() =>
       verifyCatalogAddition(
