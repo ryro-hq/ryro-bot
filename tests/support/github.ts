@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { GitHubAPI, Pull, Run } from '../../src/modules/ci/model.ts';
 import type { Batch } from '../../src/modules/catalog/model.ts';
 import type { Project } from '../../src/modules/contracts/project.ts';
+import { blobSha } from '../../src/modules/catalog/evidence.ts';
 import type { Prepared } from '../../src/modules/catalog/evidence.ts';
 import { sha256 } from '../../src/kernel/values.ts';
 import { base, revision } from './projects.ts';
@@ -138,6 +139,20 @@ export class FakeGitHub implements GitHubAPI {
       sha256: sha256(bytes),
       content: bytes.toString('base64'),
     });
+    const nextCatalog =
+      catalog +
+      batch.versions
+        .map(
+          (version) =>
+            `[[releases]]
+name="${batch.package}"
+version="${version}"
+[[releases.combinations]]
+variant="${batch.profile}"
+system="linux-x86_64-gnu"
+`,
+        )
+        .join('');
     const context = {
       batchId: batch.id,
       repositoryId: this.project.repositoryId!,
@@ -148,8 +163,8 @@ export class FakeGitHub implements GitHubAPI {
       files: ['catalog.toml', 'Catalog.lock', 'Syrox.lock'].map((path) =>
         blob(
           path,
-          base,
-          Buffer.from(path === 'catalog.toml' ? catalog : 'lock'),
+          blobSha(Buffer.from(path === 'catalog.toml' ? catalog : 'lock')),
+          Buffer.from(path === 'catalog.toml' ? nextCatalog : 'lock'),
         ),
       ),
     };

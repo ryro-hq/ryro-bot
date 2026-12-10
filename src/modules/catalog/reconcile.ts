@@ -344,6 +344,7 @@ export const reconcileProject = (
               run,
               binding.repositoryId,
               project,
+              catalogBytes,
             ),
           catch: () => new BotError({ code: 'preparation-evidence-rejected' }),
         });

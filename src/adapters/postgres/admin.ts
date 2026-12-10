@@ -142,6 +142,9 @@ export const administer = (
       const bytes = yield* remote(() =>
         api.artifact(artifact.id, artifact.digest),
       );
+      const baseCatalog = yield* remote(() =>
+        api.file('catalog.toml', record.intent.baseSha),
+      );
       // The artifact binds this run to the exact batch, environment, policy and base.
       yield* Effect.sync(() =>
         admitPrepared(
@@ -150,6 +153,7 @@ export const administer = (
           run,
           binding.repositoryId,
           project,
+          baseCatalog,
         ),
       );
       const key =
